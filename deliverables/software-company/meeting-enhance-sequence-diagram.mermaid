@@ -1,0 +1,143 @@
+%% ===== 1) 周期自动生成 =====
+sequenceDiagram
+    autonumber
+    participant Cron as cron.js<br/>schedule(...,1440)
+    participant Sched as meeting-schedule.js
+    participant Time as lib/meeting-time.js
+    participant DB as db/index.js
+    participant Notify as notify.js
+
+    Cron->>Sched: generateDueMeetings()
+    Sched->>DB: one(SELECT value FROM sys_config WHERE key='meeting_autogen_enabled')
+    DB-->>Sched: 'false' | 'true'
+    Sched->>DB: one(... 'meeting_autogen_shadow')
+    DB-->>Sched: 'true' | 'false'
+    alt enabled=false 且 shadow=false
+        Sched-->>Cron: {created:0, skipped:0, disabled:true}  （直接 return，不报错）
+    end
+
+    Sched->>DB: many(SELECT s.* FROM meeting_series s<br/>WHERE s.enabled AND s.deleted_at IS NULL<br/>AND s.cycle_type<>'adhoc' AND s.default_host_id IS NOT NULL<br/>AND s.lead_days>0)
+
+    loop 每个系列（try/catch 单系列隔离）
+        Sched->>DB: one(SELECT count(*) FROM meeting<br/>WHERE series_id=$1 AND deleted_at IS NULL<br/>AND status IN ('draft','scheduled','ongoing'))
+        alt 未结束场次 >= 3
+            Sched->>Notify: notifyMany(manage持有者 + default_host_id,<br/>'该系列有 3 场会议未结束，已暂停自动生成')
+            Note over Sched,Notify: 同系列每周最多发 1 次（查 notification 去重）
+        else 正常
+            Sched->>Time: computeNextOccurrence(series, now)
+            Time-->>Sched: {startIso:'2026-11-24T09:00:00+07:00', endIso, startDate}
+            alt start > now + lead_days
+                Sched->>Sched: 记录 reason='not_in_window'，continue
+            end
+            loop 最多 2 期（防首次上线灌历史）
+                Sched->>DB: one(SELECT 1 FROM meeting<br/>WHERE series_id=$1 AND planned_start=$2 AND deleted_at IS NULL)
+                alt 命中（含人工建会）
+                    Sched->>Sched: skipped++；cursor = startIso + 1s；continue
+                end
+                alt shadow 模式
+                    Sched->>Sched: console.log('[autogen][shadow]', code, startIso, title)
+                    Note over Sched: 不取号、不落库、不通知
+                else 正式模式
+                    Sched->>DB: transaction(exec => {<br/>nextMeetingNo(exec, Year(startIso 在越南));<br/>INSERT meeting(...auto_generated=TRUE) ON CONFLICT DO NOTHING;<br/>INSERT meeting_attendee 快照 })
+                    DB-->>Sched: {meetingId, meetingNo} | null(并发被拦)
+                    Sched->>Notify: notify(host_id, {title:'【例会待排期】…',<br/>link:'/meeting/:id', category:'meeting'})
+                end
+                Sched->>Time: computeNextOccurrence(series, cursor)
+            end
+        end
+    end
+
+    Sched-->>Cron: {created, skipped, series:[{code,action,start,reason}]}
+
+%% ===== 2) 行动项转流程单 =====
+sequenceDiagram
+    autonumber
+    participant U as 责任人（前端）
+    participant Dlg as ToFlowDialog.vue
+    participant R as routes/meeting.js
+    participant Bridge as meeting-flow-bridge.js
+    participant Svc as meeting-service.js
+    participant FE as flow-engine.js
+    participant DB as PostgreSQL
+
+    U->>Dlg: 点行动项行「转流程单」
+    Dlg->>R: GET /api/meeting/flow-allow
+    R->>DB: one(sys_config.meeting_flow_allow)
+    R->>DB: many(flow_definition ⋈ active_version<br/>WHERE code = ANY(白名单) AND active)
+    R-->>Dlg: [{id,code,name,name_vi,form_schema}]
+
+    Dlg->>R: GET /api/meeting/actions/:id/flows
+    R->>Bridge: listActionFlows(actionId, user)
+    Bridge->>Svc: getAction(actionId, user)  （复用既有可见性/权限）
+    Bridge->>DB: many(flow_instance WHERE biz_system='meeting'<br/>AND biz_type='meeting_action' AND biz_key=$actionId<br/>ORDER BY id DESC)
+    Bridge-->>Dlg: [{instanceNo,status,...}]
+    Note over Dlg: 若有在途单（draft/running）→ 直接禁用提交并提示单号
+
+    U->>Dlg: 选 flowCode + 填必填项 → 提交
+    Dlg->>Dlg: 按 schema 逐项必填校验（不通过则不发请求）
+    Dlg->>R: POST /api/meeting/actions/:id/to-flow<br/>{flowCode, formData}
+    R->>Bridge: createFlowFromAction(actionId, body, user)
+
+    Bridge->>Svc: getAction(actionId, user)
+    Bridge->>Bridge: 权限：owner/co-owner/host/recorder/meeting:action
+    Bridge->>Bridge: 状态：status ∈ open|doing，否则 409 ACTION_FINISHED
+    Bridge->>DB: one(白名单校验 meeting_flow_allow)
+    Bridge->>DB: one(flow_definition WHERE code=$1 AND active)
+    Bridge->>Bridge: buildPrefill(action, schema) → formData 合并用户输入
+    Bridge->>FE: createInstance({definitionId, userId, title, formData,<br/>subjectUserId=owner_id, bizSystem:'meeting',<br/>bizType:'meeting_action', bizKey:String(actionId)})
+
+    alt 唯一索引 uq_flow_instance_biz 冲突（23505）
+        FE-->>Bridge: Error{statusCode:409, bizCode:'BIZ_DUPLICATE'}
+        Bridge->>DB: one(查在途单号)
+        Bridge-->>R: 409 BIZ_DUPLICATE + 单号
+        R-->>Dlg: {code:1, msg:'该行动项已有在途流程单：IPQC-2026…', bizCode:'BIZ_DUPLICATE'}
+    else 创建成功
+        FE->>FE: submitInstance({instanceId, userId:操作人})
+        FE-->>Bridge: {status:'running'}
+        Bridge->>DB: query(INSERT meeting_item_log<br/>log_type='flow_submit', content=instance_no)
+        Bridge-->>R: {instanceId, instanceNo, status}
+        R-->>Dlg: 201
+        Dlg-->>U: 关闭弹窗 + 行尾出现徽章「IPQC-2026… · 审批中」
+    end
+
+%% ===== 3) 流程单结果回写 =====
+sequenceDiagram
+    autonumber
+    participant Approver as 审批人
+    participant FE as flow-engine.js<br/>approveTask
+    participant Hook as runTerminalHooks()
+    participant Bridge as meeting-flow-bridge.js
+    participant DB as PostgreSQL
+    participant Notify as notify.js
+    participant Cron as cron.js (10min)
+
+    Approver->>FE: 最后一个节点通过
+    FE->>DB: UPDATE flow_instance SET status='completed' (flow-engine.js:1042)
+    FE->>Hook: runTerminalHooks(inst, instanceId)
+
+    Hook->>Hook: 【新增】if (inst.biz_type === 'meeting_action')
+    Hook->>Bridge: onActionFlowFinished(instanceId)（独立 try/catch，失败仅 warn）
+    Bridge->>DB: one(flow_instance WHERE id=$1)
+    Bridge->>DB: one(meeting_action WHERE id = biz_key::bigint)
+    alt 行动项不存在 / 已 deleted_at
+        Bridge-->>Hook: {skipped:'action_gone'}  （不改审批结果）
+    else flow_reflected_instance_id 已等于本次 instanceId
+        Bridge-->>Hook: {skipped:'already_reflected'}  （幂等）
+    else
+        Bridge->>DB: transaction(exec => {<br/>UPDATE meeting_action SET status='done', done_at=now(),<br/>done_note=..., flow_reflected_instance_id=$inst<br/>WHERE id=$aid AND status IN ('open','doing');<br/>INSERT meeting_item_log(log_type='flow_done', content=...) })
+        Bridge->>Notify: notifyMany([owner, co_owners, host],<br/>'流程单 <no> 审批通过，行动项已完成')
+        Bridge-->>Hook: {actionId, applied:true}
+    end
+
+    Note over Hook: 命中既有 code 分支（mrb_review/equip_repair 等）<br/>与本次 biz_type 分支互不干扰：biz_type 分支在前且直接 return
+
+    rect rgb(240,240,250)
+    Note over Cron: 兜底（驳回 / 撤销 / 钩子异常 / 服务重启丢失）
+    Cron->>Bridge: syncActionFlowResults({ minutes: 10 })
+    Bridge->>DB: many(flow_instance fi JOIN meeting_action a<br/>ON a.id = fi.biz_key::bigint<br/>WHERE fi.biz_system='meeting' AND fi.biz_type='meeting_action'<br/>AND fi.status NOT IN ('draft','running')<br/>AND a.flow_reflected_instance_id IS DISTINCT FROM fi.id<br/>AND fi.finished_at > now() - interval '7 days')
+    loop 每一对
+        Bridge->>DB: 按 fi.status 分支<br/>completed/approved → done + log flow_done<br/>rejected → 只 log flow_rejected + 通知责任人<br/>canceled/withdrawn → 只 log flow_canceled + 通知责任人
+        Bridge->>DB: UPDATE meeting_action SET flow_reflected_instance_id=$inst
+    end
+    Bridge-->>Cron: 处理条数
+    end

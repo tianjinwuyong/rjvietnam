@@ -1,0 +1,227 @@
+classDiagram
+    direction LR
+
+    class meeting_series {
+        +bigint id
+        +varchar code
+        +varchar prefix
+        +varchar name
+        +varchar name_vi
+        +varchar cycle_type
+        +jsonb cycle_param
+        +int default_duration_min
+        +varchar default_form
+        +varchar location
+        +bigint default_host_id
+        +bigint default_recorder_id
+        +jsonb default_attendees
+        +jsonb default_agenda_items
+        +int remind_hours
+        +int lead_days «NEW 默认14»
+        +bool enabled
+        +int series_seq
+        +int action_seq
+        +int decision_seq
+        +timestamptz deleted_at
+    }
+
+    class meeting {
+        +bigint id
+        +varchar meeting_no
+        +bigint series_id
+        +int series_seq
+        +varchar title
+        +varchar title_vi
+        +timestamptz planned_start
+        +timestamptz planned_end
+        +varchar status
+        +bigint host_id
+        +bigint recorder_id
+        +text minutes_content
+        +text minutes_content_vi
+        +varchar circulation_scope «NEW 默认attendees»
+        +bool auto_generated «NEW 默认FALSE»
+        +timestamptz deleted_at
+    }
+
+    class meeting_attendee {
+        +bigint id
+        +bigint meeting_id
+        +bigint user_id
+        +varchar role
+        +bool required
+        +varchar attend_status
+        +varchar note
+    }
+
+    class meeting_circulation «NEW» {
+        +bigint id
+        +bigint meeting_id
+        +varchar target_type
+        +bigint target_id
+        +bigint created_by
+        +timestamptz created_at
+        UK(meeting_id,target_type,target_id)
+    }
+
+    class meeting_circulation_read «NEW» {
+        +bigint meeting_id
+        +bigint user_id
+        +timestamptz read_at
+        PK(meeting_id,user_id)
+    }
+
+    class meeting_action {
+        +bigint id
+        +varchar action_no
+        +bigint meeting_id
+        +bigint series_id
+        +bigint decision_id
+        +text title
+        +text detail
+        +bigint owner_id
+        +jsonb co_owner_ids
+        +date due_date
+        +varchar priority
+        +varchar status
+        +varchar done_note
+        +timestamptz closed_at
+        +text close_note
+        +int reopened_count
+        +timestamptz done_at «NEW»
+        +int upgrade_count «NEW 默认0»
+        +timestamptz last_upgrade_at «NEW»
+        +bigint flow_reflected_instance_id «NEW»
+    }
+
+    class meeting_decision {
+        +bigint id
+        +varchar decision_no
+        +bigint meeting_id
+        +varchar status
+    }
+
+    class meeting_review_item {
+        +bigint id
+        +bigint meeting_id
+        +bigint action_id
+        +varchar handle_type
+        +text note
+        +timestamptz handled_at
+        +bigint handled_by
+    }
+
+    class meeting_item_log {
+        +bigint id
+        +varchar item_type
+        +bigint item_id
+        +bigint actor_id
+        +varchar log_type «枚举扩展见§6.5»
+        +varchar from_status
+        +varchar to_status
+        +text content
+    }
+
+    class flow_instance {
+        +bigint id
+        +varchar instance_no
+        +bigint definition_id
+        +varchar status
+        +varchar biz_system
+        +varchar biz_type
+        +varchar biz_key
+    }
+
+    class org_department {
+        +bigint id
+        +bigint parent_id
+        +varchar name
+        +varchar name_vi
+        +bigint leader_id
+        +bool active
+    }
+
+    class org_user {
+        +bigint id
+        +varchar real_name
+        +bigint department_id
+        +bigint manager_id
+        +varchar position_code
+        +bool active
+    }
+
+    meeting_series "1" --> "0..*" meeting : 生成/归属
+    meeting "1" --> "0..*" meeting_attendee : 参会人快照
+    meeting "1" --> "0..*" meeting_circulation : 传阅目标
+    meeting "1" --> "0..*" meeting_circulation_read : 已读回执
+    meeting "1" --> "0..*" meeting_decision : 决议
+    meeting "1" --> "0..*" meeting_action : 行动项
+    meeting "1" --> "0..*" meeting_review_item : 会前回顾
+    meeting_action "1" --> "0..*" meeting_review_item : 快照
+    meeting_action "1" --> "0..*" meeting_item_log : 留痕
+    meeting_action "0..1" --> "0..*" flow_instance : biz_key=action.id (仅1张在途)
+    org_department "1" --> "0..*" org_department : parent_id 递归
+    org_department "1" --> "0..*" org_user : department_id
+    org_user "1" --> "0..*" meeting : host_id
+
+    class MeetingTime «lib/meeting-time.js» {
+        +MEETING_TZ = 'Asia/Ho_Chi_Minh'
+        +tzParts(d) {y,m,d,hh,mm}
+        +tzToday() 'YYYY-MM-DD'
+        +wallClockToIso(y,m,d,hh,mm) '...+07:00'
+        +clampDayOfMonth(y,m,day) day
+        +parseCycleParam(series) {weekday,time,day,monthOfQuarter,anchorDate}
+        +computeNextOccurrence(series, from) {startIso,endIso,startDate}
+    }
+
+    class MeetingSchedule «meeting-schedule.js» {
+        +isAutogenEnabled() bool
+        +isShadowMode() bool
+        +previewDueMeetings(opts) array
+        +generateDueMeetings(opts) {created,skipped,series}
+        +suspendSeriesMeetings(seriesId, actorId) int
+        +generateOne(series, from, shadow) result
+    }
+
+    class MeetingCirculation «meeting-circulation.js» {
+        +deptAncestorIds(deptId) bigint[]
+        +deptDescendantUserIds(deptIds) bigint[]
+        +setCirculation(meetingId, data, user) cir
+        +getCirculation(meetingId, user) cir
+        +isCirculatedTo(meeting, user) bool
+        +resolveViewerMode(meeting, user) 'full'|'cc'
+        +serializeForViewer(payload) payload
+        +notifyByScope(meeting, cir) int
+        +markCirculationRead(meetingId, user) {firstRead}
+    }
+
+    class MeetingFlowBridge «meeting-flow-bridge.js» {
+        +listAllowedFlows() array
+        +listActionFlows(actionId, user) array
+        +createFlowFromAction(actionId, data, user) instance
+        +buildPrefill(action, schema) formData
+        +onActionFlowFinished(instanceId) result
+        +syncActionFlowResults(opts) int
+    }
+
+    class MeetingReview «meeting-review.js» {
+        +applyReviewHandle(ctx) effects
+        +escalateAction(ctx) effects
+        +scanAutoEscalate() int
+        +notifyEscalation(meeting, action, targets) int
+    }
+
+    class MeetingMetrics «meeting-metrics.js» {
+        +resolvePeriod(query) {from,to,label}
+        +summary(query, user) metrics
+        +seriesTrend(query) array
+        +deptBreakdown(query) array
+        +overdueTop(query) array
+    }
+
+    MeetingSchedule ..> MeetingTime : 用 computeNextOccurrence
+    MeetingSchedule ..> meeting : 写 draft
+    MeetingReview ..> meeting_action : 改 priority/due_date
+    MeetingFlowBridge ..> flow_instance : createInstance/submitInstance
+    MeetingMetrics ..> meeting : 聚合
+    MeetingCirculation ..> org_department : 递归 CTE

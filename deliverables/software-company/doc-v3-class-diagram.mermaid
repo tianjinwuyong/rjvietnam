@@ -1,0 +1,386 @@
+%% ============================================================
+%% 体系文件模块 OA V3.0 · 类图 / ER 图
+%% 说明：
+%%   · 数据模型用 classDiagram 表达（字段类型 = PostgreSQL 列类型）
+%%   · 服务类只列公开方法（实现细节不列）
+%%   · 标 <<new>> 的是本期新建表/类；<<ext>> 是本期扩展
+%% ============================================================
+classDiagram
+    direction LR
+
+    %% ---------- 主数据 ----------
+    class doc_model {
+        <<new 新建>>
+        +CHAR(3) code PK
+        +VARCHAR(100) name_zh
+        +VARCHAR(100) name_vi
+        +VARCHAR(100) name_en
+        +VARCHAR(20) status  active|discontinued
+        +BOOLEAN is_reserved  GEN 专用
+        +VARCHAR(50) erp_code  仅对照
+        +TEXT remark
+        +BIGINT created_by
+        +TIMESTAMPTZ created_at
+        +TIMESTAMPTZ updated_at
+        +ck_code_fmt()  ^[A-Z0-9]{3}$
+        +ck_gen()  NOT is_reserved OR code='GEN'
+        +trg_code_immutable()  代码不可改
+    }
+
+    %% ---------- 文件主表 ----------
+    class doc_system {
+        <<ext 扩展>>
+        +BIGINT id PK
+        +VARCHAR(60) code UK  一号一行
+        +VARCHAR(255) title
+        +VARCHAR(255) title_vi
+        +INTEGER level
+        +VARCHAR(100) category
+        +VARCHAR(50) product_type  sip|sop|ecn|...
+        +BIGINT owner_dept_id
+        +VARCHAR(20) status  draft|reviewing|published|obsolete|rejected
+        +VARCHAR(20) code_state  active|frozen
+        +DATE issue_date
+        +VARCHAR(20) security_level
+        +VARCHAR(10) current_version  工作版本
+        +CHAR(3) model_code FK  [新]
+        +VARCHAR(60) original_code  [新] D2 原编号
+        +INTEGER retain_years  [新] 冗余快照
+        +BIGINT access_group_id  [新] 报表一
+        +effDocStateSql()  五态派生（不落库）
+        +effVersionSql()  生效版本（既有）
+        +effDateSql()  当前生效日（新，JOIN 派生）
+    }
+
+    %% ---------- 版本表（日期区间唯一事实源） ----------
+    class sys_doc_version {
+        <<ext 扩展>>
+        +BIGINT id PK
+        +BIGINT doc_id FK
+        +VARCHAR(10) version
+        +VARCHAR(20) status  draft|reviewing|published|obsolete|rejected
+        +TEXT content
+        +TEXT change_log
+        +VARCHAR(500) word_file_path
+        +TIMESTAMPTZ published_at
+        +DATE effect_date  [新] 生效日
+        +DATE expire_date  [新] 失效日
+        +VARCHAR(10) change_type  [新] A|B
+        +TEXT revision_summary  [新]
+        +BOOLEAN never_effective  [新] 从未生效
+        +TIMESTAMPTZ approved_at  [新]
+        +BIGINT approved_by  [新]
+        +VARCHAR(10) superseded_by  [新]
+        +VARCHAR(30) effect_date_source  [新] manual|backfill_issue_date|backfill_published_at|backfill_created_at|manual_corrected
+        +uk_docid_version()  UNIQUE(doc_id,version)
+        +ex_effect_range()  EXCLUDE gist 区间不重叠（936）
+        +ck_effect_required()  已发布必须有生效日（936）
+        +trg_credential()  已发布行不可删/日期不可改
+    }
+
+    %% ---------- 记录清单 ----------
+    class doc_record_catalog {
+        <<new 新建>>
+        +BIGINT id PK
+        +VARCHAR(60) record_code UK
+        +VARCHAR(255) title_zh
+        +VARCHAR(255) title_vi
+        +VARCHAR(255) title_en
+        +BIGINT parent_doc_id FK
+        +VARCHAR(60) parent_code  冗余
+        +BIGINT keep_dept_id FK
+        +INTEGER retain_years
+        +VARCHAR(20) medium  paper|electronic|both
+        +VARCHAR(20) security_level
+        +VARCHAR(20) status
+    }
+
+    %% ---------- 导出留痕 ----------
+    class doc_export_log {
+        <<new 新建 仅 INSERT>>
+        +BIGINT id PK
+        +VARCHAR(30) export_type  overview|record_list|sop_by_model|trace
+        +BIGINT exported_by FK
+        +TIMESTAMPTZ exported_at
+        +DATE data_as_of  ≠ exported_at
+        +VARCHAR(20) sign_mode  print|electronic
+        +BIGINT signer_id FK  electronic 时
+        +VARCHAR(255) file_name
+        +CHAR(64) file_hash  xlsx sha256
+        +INTEGER row_count
+        +JSONB params
+    }
+
+    %% ---------- 权限授权 ----------
+    class doc_permission_grant {
+        <<new 新建>>
+        +BIGINT id PK
+        +VARCHAR(20) grant_type  view_group|edit_exception
+        +VARCHAR(40) group_code
+        +VARCHAR(100) group_name_zh
+        +VARCHAR(100) group_name_vi
+        +VARCHAR(20) subject_type  position|user|dept
+        +VARCHAR(100) subject_value
+        +VARCHAR(20) target_type  doc|security|category|dept
+        +VARCHAR(100) target_value
+        +BIGINT granted_by FK
+        +TIMESTAMPTZ granted_at
+        +TIMESTAMPTZ revoked_at
+        +VARCHAR(255) revoke_reason
+    }
+
+    %% ---------- 既有：流程引擎（凭证） ----------
+    class flow_instance {
+        <<既有 复用>>
+        +BIGINT id PK
+        +VARCHAR(30) instance_no
+        +BIGINT definition_id FK
+        +VARCHAR(20) status  draft|running|completed|rejected|terminated|cancelled|withdrawn
+        +JSONB form_data
+        +BIGINT applicant_id
+        +trg_credential()  终态不可删
+    }
+
+    class flow_log {
+        <<既有 复用 仅追加>>
+        +BIGINT id PK
+        +BIGINT instance_id FK
+        +BIGINT actor_id
+        +VARCHAR(50) action
+        +TEXT detail
+        +TIMESTAMPTZ created_at
+        +trg_credential()  实例终态后不可删/改
+    }
+
+    class flow_task {
+        <<既有 复用>>
+        +BIGINT id PK
+        +BIGINT instance_id FK
+        +BIGINT assignee_id
+        +VARCHAR(20) status
+        +TEXT comment
+        +TIMESTAMPTZ finished_at
+    }
+
+    %% ---------- 既有：编号体系 ----------
+    class doc_code_seq {
+        <<既有 复用>>
+        +VARCHAR(60) prefix PK  SOP-GEN- / SOP-A12-
+        +INTEGER max_seq  单调递增含作废
+        +TIMESTAMPTZ updated_at
+    }
+
+    class doc_code_ledger {
+        <<既有 复用>>
+        +BIGINT id PK
+        +VARCHAR(60) code UK
+        +VARCHAR(60) prefix
+        +INTEGER seq
+        +BIGINT doc_id FK  ON DELETE SET NULL
+        +VARCHAR(20) state  active|frozen|released
+        +BIGINT reserved_by
+        +TIMESTAMPTZ reserved_at
+        +BIGINT apply_instance_id
+        +UNIQUE(prefix,seq)
+    }
+
+    %% ---------- 既有：其他 ----------
+    class doc_obsolete_record {
+        <<既有 D3 收敛为仅 INSERT>>
+        +BIGINT id PK
+        +BIGINT doc_id FK
+        +VARCHAR(10) version
+        +TEXT reason
+        +DATE obsolete_date
+        +VARCHAR(20) exec_mode  flow|emergency
+        +BIGINT operator_id
+        +TEXT bypass_reason
+        +destroy_status  [废弃] D3 不再维护
+        +destroy_date  [废弃]
+        +destroy_by  [废弃]
+        +destroy_method  [废弃]
+    }
+
+    class doc_change_log {
+        <<既有 仅 INSERT>>
+        +BIGINT id PK
+        +BIGINT doc_id
+        +BIGINT operator_id
+        +VARCHAR(50) action
+        +TEXT detail
+        +VARCHAR(50) field_name
+        +TEXT old_value
+        +TEXT new_value
+        +TIMESTAMPTZ created_at
+    }
+
+    class doc_review_record {
+        <<既有 仅 INSERT>>
+        +BIGINT id PK
+        +BIGINT doc_id
+        +VARCHAR(10) version
+        +BIGINT reviewer_id
+        +VARCHAR(20) decision
+        +TEXT comment
+        +TIMESTAMPTZ decided_at
+    }
+
+    class attachment {
+        <<ext 扩展>>
+        +BIGINT id PK
+        +VARCHAR(50) biz_type  'doc'
+        +BIGINT biz_id  → doc_system.id
+        +VARCHAR(255) file_name
+        +VARCHAR(500) file_path
+        +VARCHAR(20) asset_type  [新] body|param|station|drawing|form
+    }
+
+    %% ============================================================
+    %% 服务类
+    %% ============================================================
+    class DocDeptCodeService {
+        <<new lib/doc-dept-code.js>>
+        +DEPT_CODE_MAP  {ADM:'GM', PLAN:'PMC'}
+        +docDeptCode(deptId) String
+        -resolveByParentChain(deptId, depth) String
+    }
+
+    class DocCodeRuleService {
+        <<new lib/doc-code-rule.js>>
+        +parseDeptSegmentOf(code) String
+        +assertDeptSegment(code, ownerDeptId) void
+        +assertModelUsable(modelCode) void
+        +assertNoOverlap(docId, excludeVerId, effect, expire) void
+        +assertEffectNotBackdated(effectDate, approvedAt) void
+        +buildFormCodeFromParent(parentCode, formSeq) String
+    }
+
+    class DocCodeGuardService {
+        <<new lib/doc-code-guard.js>>
+        +AUTO_CODE_PATTERNS  Array
+        +autoCodeTypeOf(code) String
+        +assertAutoCodeClaimable(client, code, userId, isAdmin) void
+    }
+
+    class DocImmutableService {
+        <<new lib/doc-immutable.js>>
+        +IMMUTABLE_RESOURCES  Set
+        +assertAppendOnly(resource, op, ctx) void
+    }
+
+    class DocScopeService {
+        <<new lib/doc-scope.js>>
+        +canEditDoc(user, doc) Boolean
+        +canReadDoc(user, doc) Boolean
+        +assertDeptScope(user, ownerDeptId) void
+    }
+
+    class DocVersionDateService {
+        <<new services/doc-version-date.js>>
+        +onVersionPublish(client, docId, newVerId, newEffectDate) void
+        +onObsoleteApproved(client, docId, obsoleteDate) void
+        +assertDateEditable(versionRow) void
+        +correctEffectDate(docId, verId, newDate, reason) void  [新] U-1 文控修正通道
+        +assertNoOverlap(docId, excludeVerId, effect, expire) void
+    }
+
+    class DocEffectiveService {
+        <<ext services/doc-effective.js>>
+        +effVersionSql(alias) String
+        +effStatusSql(alias) String  沿用不改
+        +effDateSql(alias) String  [新]
+        +effDocStateSql(alias) String  [新] 五态
+        +resolveDocVersions(docId) Object
+    }
+
+    class DocService {
+        <<ext services/doc-service.js>>
+        +resolvePrefix(category, level, deptId, productType, modelCode) String
+        +peekNextDocCode(category, level, deptId, productType, modelCode) Object
+        +nextDocCode(category, level, deptId, client, productType, modelCode) String
+        +createDoc(payload, user) Object
+        +updateDoc(docId, patch, meta) Object
+        +listDocs(filters) Object
+        -deptCodeOf(deptId) String  @deprecated 转发
+    }
+
+    class DocCodeApplyService {
+        <<ext services/doc-code-apply.js>>
+        +planOf(form) Object
+        +previewAssignedCode(form) Object
+        +assertApplicable(formData, user) Object
+        +onCodeApplyApproved(instanceId) Object
+        +assertCodeUsable(client, code, userId, isAdmin) Object
+        +bindCode(client, code, docId, userId) void
+        -buildFormCode(p, client) Object
+    }
+
+    class DocModelService {
+        <<new services/doc-model.js>>
+        +listModels(filters) Array
+        +createModel(payload, user) Object
+        +updateModel(code, patch, user) Object
+        +assertUsableForCode(modelCode) void
+    }
+
+    class DocTraceService {
+        <<new services/doc-trace.js>>
+        +traceByDateAndModel(prodDate, modelCode) Object
+        -buildReason(ctx) Object
+    }
+
+    class DocReportService {
+        <<new services/doc-report.js>>
+        +buildOverview(params) Object
+        +buildRecordList(params) Object
+        +buildSopByModel(params) Object
+        +buildTraceReport(params) Object
+        +toXlsx(definition, rows, meta) Buffer
+    }
+
+    class DocExportLogService {
+        <<new services/doc-export-log.js>>
+        +write(client, payload) Object
+        +list(filters) Object
+    }
+
+    class DocObsoleteService {
+        <<ext services/doc-obsolete.js>>
+        +submitObsolete(p) Object
+        +onObsoleteApproved(instanceId) void
+        +obsoleteTrail(docId) Object  [新] 按编号调凭证
+        +destroyDoc(...) void  [删除] D3
+    }
+
+    %% ============================================================
+    %% 关系
+    %% ============================================================
+    doc_model "1" --> "0..*" doc_system : model_code（SOP 专属，FK RESTRICT）
+    doc_system "1" --> "1..*" sys_doc_version : doc_id
+    doc_system "1" --> "0..*" doc_record_catalog : parent_doc_id
+    doc_system "1" --> "0..*" doc_permission_grant : target=doc
+    doc_system "1" --> "0..*" doc_obsolete_record : doc_id
+    doc_system "1" --> "0..*" doc_change_log : doc_id
+    doc_system "1" --> "0..*" doc_review_record : doc_id
+    doc_system "1" --> "0..*" attachment : biz_type='doc' + biz_id
+
+    doc_code_seq "1" --> "0..*" doc_code_ledger : prefix（SOP-GEN- / SOP-A12- 各自水位）
+    doc_code_ledger "0..1" --> "0..1" doc_system : code（一号一行）
+    doc_code_ledger "0..1" --> "0..1" flow_instance : apply_instance_id
+
+    flow_instance "1" --> "0..*" flow_log : instance_id（终态后不可删）
+    flow_instance "1" --> "0..*" flow_task : instance_id
+
+    DocScopeService ..> DocDeptCodeService : 同域判定必须过换算点
+    DocCodeRuleService ..> DocDeptCodeService : 归口一致校验取业务码
+    DocService ..> DocCodeRuleService
+    DocService ..> DocCodeGuardService : 堵手填
+    DocService ..> DocScopeService : 部门范围
+    DocService ..> DocEffectiveService : 五态派生
+    DocCodeApplyService ..> DocCodeRuleService : buildFormCodeFromParent
+    DocCodeApplyService ..> DocCodeGuardService
+    DocVersionDateService ..> DocCodeRuleService
+    DocTraceService ..> DocEffectiveService : 复用日期口径
+    DocReportService ..> DocExportLogService : 先算后写同事务
+    DocObsoleteService ..> DocVersionDateService : 写 expire_date/never_effective
+    DocObsoleteService ..> DocImmutableService : 只追加

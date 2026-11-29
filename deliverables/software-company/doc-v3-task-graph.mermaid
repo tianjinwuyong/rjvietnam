@@ -1,0 +1,66 @@
+%% ============================================================
+%% 体系文件模块 OA V3.0 · 任务依赖图
+%% 14 个任务 / 5 个阶段。实线 = 硬依赖（不完成无法开始），虚线 = 软依赖（建议先完成）
+%% ============================================================
+graph TD
+
+    subgraph A["阶段 A · 迁移与底座"]
+        T01["<b>T01 数据模型 DDL</b><br/>sql/929~936 + qa-doc-v3-schema<br/><i>风险 中</i>"]
+        T02["<b>T02 不可删改凭证（Q5）</b><br/>sql/935 + lib/doc-immutable<br/><i>风险 ★高</i>"]
+        T03["<b>T03 编号规则底座（D9/Q15前置）</b><br/>lib/doc-dept-code + doc-code-rule<br/><i>风险 ★高</i>"]
+    end
+
+    subgraph B["阶段 B · 编号与机型"]
+        T04["<b>T04 机型档案（F-03）</b><br/>services/doc-model + ModelList.vue<br/><i>风险 中</i>"]
+        T05["<b>T05 SOP 取号改造（F-02/F-11）</b><br/>doc-code-apply + doc-code-guard<br/><i>风险 ★高</i>"]
+    end
+
+    subgraph C["阶段 C · 日期与状态机"]
+        T06["<b>T06 五态派生 + 日期校验</b><br/>doc-effective + doc-version-date<br/><i>风险 ★高</i>"]
+        T07["<b>T07 作废链路改造（F-05/D3）</b><br/>doc-obsolete + Detail.vue<br/><i>风险 中高</i>"]
+    end
+
+    subgraph D["阶段 D · 追溯 / 报表 / 权限"]
+        T08["<b>T08 追溯查询（F-08）</b><br/>doc-trace + Trace.vue<br/><i>风险 中</i>"]
+        T09["<b>T09 报表与导出留痕（F-10/D4）</b><br/>doc-report + doc-export-log<br/><i>风险 中</i>"]
+        T10["<b>T10 受控记录清单</b><br/>doc-record-catalog<br/><i>风险 低 / P1</i>"]
+        T11["<b>T11 权限：部门范围 + 权限组</b><br/>doc-scope + doc-permission-grant<br/><i>风险 ★高</i>"]
+    end
+
+    subgraph E["阶段 E · 前端整合 / 迁移 / 门禁"]
+        T12["<b>T12 文件台账改造（F-01/F-06/F-07）</b><br/>List + Detail + DocNew<br/><i>风险 中</i>"]
+        T13["<b>T13 存量迁移执行</b><br/>audit + backfill + renumber + rollback<br/><i>风险 ★★★最高（不可逆）</i>"]
+        T14["<b>T14 门禁与回归收口</b><br/>qa-doc-v3-regress + grep 门禁<br/><i>风险 低</i>"]
+    end
+
+    T01 --> T02
+    T01 --> T03
+    T03 --> T04
+    T02 --> T06
+    T03 --> T11
+    T04 --> T05
+    T05 --> T12
+    T06 --> T07
+    T06 --> T08
+    T06 --> T12
+    T08 --> T09
+    T09 --> T10
+    T11 --> T12
+
+    T01 -.-> T13
+    T03 -.-> T13
+    T05 -.-> T13
+    T13 -.-> T14
+    T07 -.-> T14
+    T10 -.-> T14
+    T12 --> T14
+
+    classDef highest fill:#ffe0e0,stroke:#c00,stroke-width:3px
+    classDef high fill:#fff0d0,stroke:#e80,stroke-width:2px
+    classDef mid fill:#f0f4ff,stroke:#48c,stroke-width:1px
+    classDef low fill:#f0fff0,stroke:#4a4,stroke-width:1px
+
+    class T13 highest
+    class T02,T03,T05,T06,T11 high
+    class T01,T04,T07,T08,T09,T12 mid
+    class T10,T14 low

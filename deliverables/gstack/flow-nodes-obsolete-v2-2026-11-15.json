@@ -1,0 +1,191 @@
+{
+  "flowNodes": [
+    {
+      "name": "体系助理核对",
+      "type": "approval",
+      "assign": "position:QA:engineer",
+      "name_vi": "Trợ lý hệ thống rà soát",
+      "fallback": [
+        "dept_leader:QA"
+      ],
+      "temp_addable": true
+    },
+    {
+      "name": "各一级部门负责人及副总 会签",
+      "type": "approval",
+      "require_all_approvals": true,
+      "assign": [
+        "dept_leader:*l1",
+        "position:ADM:vp"
+      ],
+      "name_vi": "Đồng ký: Trưởng các bộ phận cấp 1 và Phó Tổng Giám đốc",
+      "fallback": [
+        "dept_leader:QA"
+      ],
+      "temp_addable": true,
+      "exclude_depts": [
+        "QA"
+      ],
+      "condition": {
+        "op": "eq",
+        "field": "issue_route",
+        "value": "l1_manual"
+      }
+    },
+    {
+      "name": "各一级部门负责人 会签",
+      "type": "approval",
+      "require_all_approvals": true,
+      "assign": "dept_leader:*l1",
+      "name_vi": "Đồng ký: Trưởng các bộ phận cấp 1",
+      "fallback": [
+        "dept_leader:QA"
+      ],
+      "temp_addable": true,
+      "exclude_depts": [
+        "QA"
+      ],
+      "condition": {
+        "op": "in",
+        "field": "issue_route",
+        "value": [
+          "l2_procedure",
+          "l3_system"
+        ]
+      }
+    },
+    {
+      "name": "管理者代表审核",
+      "type": "approval",
+      "assign": "dept_leader:QA",
+      "name_vi": "Đại diện quản lý xem xét",
+      "condition": {
+        "op": "eq",
+        "field": "issue_route",
+        "value": "l1_manual"
+      },
+      "temp_addable": true
+    },
+    {
+      "name": "总经理批准",
+      "type": "approval",
+      "assign": "position:ADM:gm",
+      "name_vi": "Tổng giám đốc phê duyệt",
+      "fallback": [
+        "position:ADM:gm_asst"
+      ],
+      "condition": {
+        "op": "eq",
+        "field": "issue_route",
+        "value": "l1_manual"
+      },
+      "temp_addable": true
+    },
+    {
+      "name": "管理者代表批准",
+      "type": "approval",
+      "assign": "dept_leader:QA",
+      "name_vi": "Đại diện quản lý phê duyệt",
+      "condition": {
+        "op": "in",
+        "field": "issue_route",
+        "value": [
+          "l2_procedure",
+          "l3_system"
+        ]
+      },
+      "temp_addable": true
+    },
+    {
+      "name": "使用部门负责人确认",
+      "name_vi": "Trưởng bộ phận sử dụng xác nhận",
+      "type": "approval",
+      "assign": "dept_leader:doc_owner",
+      "fallback": [
+        "dept_leader:QA"
+      ],
+      "condition": {
+        "op": "eq",
+        "field": "issue_route",
+        "value": "l4_form"
+      },
+      "temp_addable": true
+    },
+    {
+      "name": "体系工程师批准",
+      "name_vi": "Kỹ sư hệ thống phê duyệt",
+      "type": "approval",
+      "assign": "position:QA:engineer",
+      "fallback": [
+        "dept_leader:QA"
+      ],
+      "condition": {
+        "op": "eq",
+        "field": "issue_route",
+        "value": "l4_form"
+      },
+      "temp_addable": true
+    },
+    {
+      "name": "废除执行回复",
+      "type": "execute",
+      "assign": "position:QA:engineer",
+      "name_vi": "Phản hồi thực hiện hủy bỏ",
+      "fallback": [
+        "dept_leader:QA"
+      ],
+      "reply_fields": [
+        "retrieve_done",
+        "dispose_done",
+        "register_no"
+      ],
+      "temp_addable": true,
+      "condition": {
+        "op": "in",
+        "field": "issue_route",
+        "value": [
+          "l1_manual",
+          "l2_procedure",
+          "l3_system",
+          "l4_form"
+        ]
+      }
+    },
+    {
+      "name": "废除确认闭环",
+      "type": "verify",
+      "assign": "dept_leader:QA",
+      "name_vi": "Xác nhận hủy bỏ đóng vòng",
+      "fallback": [
+        "dept_leader:QA"
+      ],
+      "temp_addable": true,
+      "condition": {
+        "op": "in",
+        "field": "issue_route",
+        "value": [
+          "l1_manual",
+          "l2_procedure",
+          "l3_system",
+          "l4_form"
+        ]
+      }
+    },
+    {
+      "name": "销毁批准",
+      "name_vi": "Phê duyệt tiêu hủy",
+      "type": "approval",
+      "assign": "dept_leader:QA",
+      "condition": {
+        "op": "in",
+        "field": "issue_route",
+        "value": [
+          "l1_manual",
+          "l2_procedure",
+          "l3_system"
+        ]
+      },
+      "temp_addable": true
+    }
+  ]
+}

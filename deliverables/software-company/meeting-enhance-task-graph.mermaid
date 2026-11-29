@@ -1,0 +1,24 @@
+graph TD
+    T01["T01 阶段0<br/>基础设施 + 数据治理 + 种子<br/>（迁移 916/917、治理、门禁、lib/meeting-time）<br/>M · P0"]
+
+    T02["T02 阶段1-A<br/>周期自动生成 + shadow<br/>（meeting-schedule、nextMeetingNo、Series/List）<br/>L · P0"]
+
+    T03["T03 阶段1-B<br/>纪要传阅 + 只读边界 + 已读回执<br/>（meeting-circulation、4 处单点分支、CirculationDialog）<br/>L · P0"]
+
+    T04["T04 阶段2<br/>转单 + 六种回顾处理 + 升级<br/>（flow-bridge、review、flow-engine 钩子、ToFlowDialog）<br/>L · P0+P1"]
+
+    T05["T05 阶段3<br/>度量看板 + 全量收口<br/>（meeting-metrics、Dashboard、导航、12 条回归）<br/>L · P1"]
+
+    T01 --> T02
+    T01 --> T03
+    T02 --> T04
+    T03 --> T04
+    T04 --> T05
+
+    subgraph 可并行
+    T02
+    T03
+    end
+
+    T01 -.->|"必须先落库，否则<br/>后续全部跑不起来"| T02
+    T03 -.->|"viewer_mode 决定<br/>是否显示转单入口"| T04

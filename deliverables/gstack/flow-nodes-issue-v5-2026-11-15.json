@@ -1,0 +1,162 @@
+{
+  "flowNodes": [
+    {
+      "name": "各部门负责人及副总 会签",
+      "type": "approval",
+      "assign": [
+        "dept_leader:*l1",
+        "position:ADM:vp"
+      ],
+      "name_vi": "Đồng ký: Trưởng các bộ phận và Phó Tổng Giám đốc",
+      "fallback": [
+        "dept_leader:QA"
+      ],
+      "condition": {
+        "op": "eq",
+        "field": "issue_route",
+        "value": "l1_manual"
+      },
+      "temp_addable": true,
+      "require_all_approvals": true,
+      "exclude_depts": [
+        "QA"
+      ]
+    },
+    {
+      "name": "各部门负责人 会签",
+      "type": "approval",
+      "assign": "dept_leader:*l1",
+      "name_vi": "Đồng ký: Trưởng các bộ phận",
+      "fallback": [
+        "dept_leader:QA"
+      ],
+      "condition": {
+        "op": "in",
+        "field": "issue_route",
+        "value": [
+          "l2_procedure",
+          "l3_system"
+        ]
+      },
+      "temp_addable": true,
+      "require_all_approvals": true,
+      "exclude_depts": [
+        "QA"
+      ]
+    },
+    {
+      "name": "管理者代表审核",
+      "type": "approval",
+      "assign": "dept_leader:QA",
+      "name_vi": "Đại diện quản lý xem xét",
+      "condition": {
+        "op": "eq",
+        "field": "issue_route",
+        "value": "l1_manual"
+      },
+      "temp_addable": true
+    },
+    {
+      "name": "总经理审批",
+      "type": "approval",
+      "assign": "position:ADM:gm",
+      "name_vi": "Tổng Giám đốc phê duyệt",
+      "condition": {
+        "op": "eq",
+        "field": "issue_route",
+        "value": "l1_manual"
+      },
+      "temp_addable": true
+    },
+    {
+      "name": "管理者代表批准",
+      "type": "approval",
+      "assign": "dept_leader:QA",
+      "name_vi": "Đại diện quản lý phê duyệt",
+      "condition": {
+        "op": "in",
+        "field": "issue_route",
+        "value": [
+          "l2_procedure",
+          "l3_system"
+        ]
+      },
+      "temp_addable": true
+    },
+    {
+      "name": "文件归口部门负责人确认",
+      "name_vi": "Trưởng bộ phận phụ trách tài liệu xác nhận",
+      "type": "approval",
+      "assign": "dept_leader:doc_owner",
+      "fallback": [
+        "dept_leader"
+      ],
+      "condition": {
+        "op": "eq",
+        "field": "issue_route",
+        "value": "l4_form"
+      },
+      "temp_addable": true
+    },
+    {
+      "name": "体系工程师批准上线",
+      "type": "approval",
+      "assign": "position:QA:engineer",
+      "name_vi": "Kỹ sư hệ thống phê duyệt đưa lên hệ thống",
+      "fallback": [
+        "dept_leader:QA"
+      ],
+      "condition": {
+        "op": "eq",
+        "field": "issue_route",
+        "value": "l4_form"
+      },
+      "temp_addable": true
+    },
+    {
+      "name": "发行执行回复",
+      "type": "execute",
+      "assign": "position:QA:engineer",
+      "name_vi": "Phản hồi thực hiện phát hành",
+      "fallback": [
+        "dept_leader:QA"
+      ],
+      "condition": {
+        "op": "in",
+        "field": "issue_route",
+        "value": [
+          "l1_manual",
+          "l2_procedure",
+          "l3_system",
+          "l4_form"
+        ]
+      },
+      "reply_fields": [
+        "seal_done",
+        "distribute_done",
+        "register_no"
+      ],
+      "temp_addable": true
+    },
+    {
+      "name": "发行确认闭环",
+      "type": "verify",
+      "assign": "dept_leader:QA",
+      "name_vi": "Xác nhận phát hành đóng vòng",
+      "fallback": [
+        "position:QA:engineer"
+      ],
+      "condition": {
+        "op": "in",
+        "field": "issue_route",
+        "value": [
+          "l1_manual",
+          "l2_procedure",
+          "l3_system",
+          "l4_form"
+        ]
+      },
+      "temp_addable": true
+    }
+  ]
+}

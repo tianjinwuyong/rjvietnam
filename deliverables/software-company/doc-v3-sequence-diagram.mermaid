@@ -1,0 +1,312 @@
+%% ============================================================
+%% 体系文件模块 OA V3.0 · 关键操作时序图（5 张）
+%% 约定：
+%%   · participant 名称 = 真实文件/函数所在层
+%%   · 断言用 Note 标出「必须成立」，不是可选建议
+%%   · 时区一律 (now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date
+%% ============================================================
+
+
+%% ===== 1) SOP 取号（申请单链路 + 认领，人工不得指定）=====
+sequenceDiagram
+    autonumber
+    participant IE as 编制人(IE)
+    participant Apply as flow_instance<br/>doc_code_apply
+    participant ApplySvc as services/doc-code-apply.js
+    participant Rule as lib/doc-code-rule.js
+    participant Guard as lib/doc-code-guard.js
+    participant Eff as services/doc-service.js
+    participant Dept as lib/doc-dept-code.js
+    participant Model as services/doc-model.js
+    participant DB as PostgreSQL
+
+    Note over IE,DB: 阶段一：先申请号（终审通过才发号，驳回不消耗序号）
+    IE->>Apply: 填申请单<br/>category=product_l3, product_type=sop,<br/>owner_dept_id=6, model_code=A12
+
+    Apply->>ApplySvc: assertApplicable(form_data, user)
+    ApplySvc->>ApplySvc: planOf(form_data)
+    Note over ApplySvc: category=product_l3 → 必须选子类型<br/>product_type=sop → auto=true, scope='model'<br/>model_code 必填（否则 400 MODEL_REQUIRED）
+
+    ApplySvc->>Model: assertUsableForCode('A12')
+    Model->>DB: SELECT * FROM doc_model WHERE code='A12'
+    DB-->>Model: { code:'A12', status:'active', is_reserved:false }
+    alt 机型不存在 / discontinued / 把 GEN 分配给真实机型
+        Model-->>ApplySvc: throw 400 MODEL_NOT_FOUND | MODEL_DISCONTINUED | MODEL_CODE_RESERVED
+        ApplySvc-->>Apply: 拒绝提交（申请人当场看到原因，不必等审完）
+    end
+
+    ApplySvc->>Eff: peekNextDocCode('product_l3', 3, 6, 'sop', 'A12')
+    Eff->>Rule: assertModelUsable('A12')
+    Rule-->>Eff: ok
+    Eff->>DB: SELECT max_seq FROM doc_code_seq WHERE prefix='SOP-A12-'
+    DB-->>Eff: null（该机型首次取号）
+    Eff-->>ApplySvc: { prefix:'SOP-A12-', nextSeq:1, code:'SOP-A12-001', mode:'auto' }
+    Note over ApplySvc,Eff: ★ 纯读，不自增水位。<br/>历史缺陷：曾用 nextDocCode 做预览，<br/>导致「进新建页/切分类」白吞编号
+
+    ApplySvc-->>Apply: { code:'SOP-A12-001', preview:true }
+    Apply->>Apply: 提交审批（体系工程师核对）
+
+    Note over Apply,DB: 阶段二：终审通过 → 真实发号
+    Apply->>ApplySvc: onCodeApplyApproved(instanceId)
+    ApplySvc->>ApplySvc: doAssign(instanceId)
+    ApplySvc->>DB: SELECT * FROM doc_code_ledger WHERE apply_instance_id=$1
+    DB-->>ApplySvc: 0 行（首次；幂等保护）
+    ApplySvc->>Eff: nextDocCode('product_l3', 3, 6, null, 'sop', 'A12')
+    Eff->>Rule: assertModelUsable('A12')
+    Eff->>DB: INSERT INTO doc_code_seq (prefix,max_seq) VALUES('SOP-A12-',1)<br/>ON CONFLICT DO UPDATE SET max_seq=max_seq+1<br/>RETURNING max_seq
+    Note over Eff,DB: ★ 原子自增：并发取号一个拿 N、一个拿 N+1<br/>不得重号、不得把并发当异常抛给用户
+    DB-->>Eff: max_seq=1
+    Eff->>DB: INSERT INTO doc_code_ledger(code,prefix,seq,state)<br/>VALUES('SOP-A12-001','SOP-A12-',1,'active') ON CONFLICT(code) DO NOTHING
+    Eff-->>ApplySvc: 'SOP-A12-001'
+    ApplySvc->>DB: UPDATE doc_code_ledger SET state='reserved', reserved_by=申请人,<br/>apply_instance_id=$1 WHERE code='SOP-A12-001'
+    ApplySvc->>DB: UPDATE flow_instance SET form_data = form_data ||<br/>jsonb_build_object('assigned_code','SOP-A12-001')
+    ApplySvc->>DB: INSERT INTO flow_log(instance_id,action,detail) VALUES($1,'code_assigned','...')
+    ApplySvc-->>Apply: { code:'SOP-A12-001', reused:false }
+    Apply-->>IE: 【编号已批准】SOP-A12-001
+
+    Note over IE,DB: 阶段三：新建文件时认领（手填通道已被堵死）
+    IE->>Eff: createDoc({ code:'SOP-A12-001', ... })
+    Eff->>Guard: assertAutoCodeClaimable(client, 'SOP-A12-001', userId, isAdmin)
+    Guard->>Guard: autoCodeTypeOf('SOP-A12-001') → 'sop'
+    Guard->>DB: SELECT state,reserved_by FROM doc_code_ledger WHERE code=$1 FOR UPDATE
+    DB-->>Guard: { state:'reserved', reserved_by:申请人 }
+    alt 台账无记录（手填）→ frozen（已作废）→ released → 他人预留
+        Guard-->>Eff: throw 403 CODE_AUTO_ONLY<br/>| 409 CODE_FROZEN（提示作废日期）<br/>| 409 CODE_RELEASED | 403 CODE_RESERVED
+        Note over Guard,Eff: ★ 这是 PRD §4.6 点名的「现状漏洞」修补点。<br/>现行 assertCodeUsable 对「台账无记录」一律放行
+    end
+    Guard-->>Eff: ok
+
+    Eff->>Rule: assertDeptSegment('SOP-A12-001', 6)
+    Rule-->>Eff: skip（SOP 第二段是机型码，不参与归口一致校验）
+    Note over Rule,Eff: ★ 若不豁免，9 份 SOP-GEN-* 会因「第二段不是 EN」被判非法
+
+    Eff->>Eff: assertDeptScope(user, ownerDeptId)
+    Eff->>DB: BEGIN; INSERT INTO doc_system(...) RETURNING id
+    Eff->>ApplySvc: bindCode(client, 'SOP-A12-001', docId, userId)
+    ApplySvc->>DB: UPDATE doc_code_ledger SET doc_id=$1, state='active', consumed_at=now()
+    Eff->>DB: COMMIT
+
+
+%% ===== 2) 升版（A 类实质变更，旧版失效日自动联动）=====
+sequenceDiagram
+    autonumber
+    participant IE as 编制人(IE)
+    participant Route as routes/doc.js
+    participant Eff as services/doc-service.js
+    participant VDate as services/doc-version-date.js
+    participant Rule as lib/doc-code-rule.js
+    participant Flow as flow-engine.js
+    participant DB as PostgreSQL
+
+    IE->>Route: POST /api/docs/:id/version<br/>{ changeType:'A', newEffectDate:'2026-12-01', revisionSummary:'...' }
+    Route->>Eff: createVersion(docId, payload, user)
+    Eff->>Eff: assertDeptScope(user, doc.owner_dept_id)
+    Eff->>VDate: assertDateEditable(currentPublishedVersion)
+    Note over VDate: 当前版本 status='published' → effect_date 锁定<br/>可以新增版本，不能改旧版日期
+
+    Eff->>DB: SELECT id,version,effect_date FROM sys_doc_version<br/>WHERE doc_id=$1 AND status='published'
+    DB-->>Eff: { version:'1.0', effect_date:'2026-11-01' }
+
+    Eff->>Rule: assertEffectNotBackdated('2026-12-01', approvedAt)
+    Rule-->>Eff: ok（2026-12-01 > 审批通过日）
+    Note over Rule: 倒填（effect < approved_at）默认 403 DATE_BACKDATED<br/>Q7：确需倒填须 mgmt_rep 批准 + 追溯报告标注「事后补录」
+
+    Eff->>Rule: assertVersionDateForward(newEffect, oldEffect)
+    alt newEffect <= oldEffect（含「同日」）
+        Rule-->>Eff: throw 400 DATE_NOT_FORWARD
+        Note over Rule,Eff: 同日升版必须拒绝：<br/>旧版失效日会算成该日−1，早于自身生效日 → 区间倒挂（§6.7-#6）
+    end
+
+    Eff->>VDate: assertNoOverlap(docId, null, '2026-12-01', null)
+    VDate->>DB: SELECT ... FROM sys_doc_version<br/>WHERE doc_id=$1 AND status IN ('published','obsolete')<br/>AND never_effective=FALSE<br/>AND effect_date <= COALESCE($expire,'infinity')<br/>AND COALESCE(expire_date,'infinity') >= $effect
+    DB-->>VDate: 0 行 → 无重叠
+    Note over VDate,DB: 服务层校验会被并发绕过，<br/>最终由 sql/936 的 EXCLUDE USING gist 兜底
+
+    Eff->>Eff: bumpVersion('1.0','minor') → '1.1'
+    Eff->>DB: BEGIN
+    Eff->>DB: INSERT INTO sys_doc_version(doc_id,version,status,effect_date,<br/>change_type,revision_summary) VALUES($1,'1.1','draft','2026-12-01','A',$2)
+    Note over Eff,DB: 触发 doc_guard_credential()：<br/>新增行不拦；UPDATE 已发布行才拦。兼容
+
+    Eff->>DB: UPDATE doc_system SET current_version='1.1', status='reviewing'
+    Eff->>DB: COMMIT
+    Eff-->>Route: { version:'1.1', needApproval:true }
+    Route-->>IE: 已提交，等待审批
+
+    Note over Flow,DB: 审批通过 → 发行（自动关旧版）
+    Flow->>VDate: onVersionPublish(client, docId, newVerId, '2026-12-01')
+    VDate->>DB: UPDATE sys_doc_version SET status='published', published_at=now(),<br/>approved_at=now(), approved_by=$u WHERE id=$newVerId
+    Note over VDate,DB: OLD.status='draft' → 触发器不拦日期
+    VDate->>DB: UPDATE sys_doc_version<br/>SET status='obsolete', expire_date = '2026-12-01'::date - 1,<br/>superseded_by='1.1'<br/>WHERE doc_id=$1 AND id<>$newVerId AND status='published'
+    Note over VDate,DB: ★ 旧版失效日 = 新版生效日 − 1（系统算，人不填）<br/>触发器只允许 expire_date 从 NULL → 值的一次赋值，兼容
+    DB-->>VDate: 1 行更新（2026-11-30）
+
+    VDate->>DB: UPDATE doc_system SET status='published', code_state='active' WHERE id=$docId
+    VDate->>DB: INSERT INTO doc_change_log(doc_id,action,detail) VALUES($docId,'version_published','1.0→1.1 生效 2026-12-01')
+    Note over VDate,DB: doc_change_log 为 INSERT only（触发器）
+
+    Note over IE,DB: 验收：查 11-30 得 1.0、查 12-01 得 1.1，无重叠无缝隙（X-05）
+
+
+%% ===== 3) 按生产日期追溯（F-08，客户审核必问）=====
+sequenceDiagram
+    autonumber
+    participant AUD as 客户审核员
+    participant UI as views/doc/Trace.vue
+    participant Route as routes/doc-trace.js
+    participant Trace as services/doc-trace.js
+    participant DB as PostgreSQL
+    participant Rep as services/doc-report.js
+
+    AUD->>UI: 输入生产日期 2026-10-15 + 机型 A12
+    UI->>Route: GET /api/doc-trace?date=2026-10-15&model=A12
+    Note over UI,Route: 日期以 'YYYY-MM-DD' 字符串传递<br/>★ 不传 Date 对象（避免 JSON 转 UTC ISO，时区污染）
+
+    Route->>Trace: traceByDateAndModel('2026-10-15','A12')
+
+    Trace->>DB: SELECT code,name_zh,name_vi,status FROM doc_model WHERE code='A12'
+    DB-->>Trace: { code:'A12', status:'active' }
+    alt 机型不存在
+        Trace-->>Route: { model:{exists:false}, items:[], general:[],<br/>reason:{code:'MODEL_NOT_FOUND', message:'机型 A99 未建档'} }
+        Note over Trace,Route: ★ 不得静默返回空表、不得报错（X-06）
+    end
+
+    Trace->>DB: SELECT d.code,d.title,d.title_vi,v.version,<br/>v.effect_date,v.expire_date,v.word_file_path<br/>FROM doc_system d JOIN sys_doc_version v ON v.doc_id=d.id<br/>WHERE d.category='product_l3' AND d.product_type='sop'<br/>AND d.model_code='A12'<br/>AND v.status IN ('published','obsolete')<br/>AND v.never_effective=FALSE<br/>AND v.effect_date IS NOT NULL<br/>AND v.effect_date <= '2026-10-15'<br/>AND (v.expire_date IS NULL OR v.expire_date >= '2026-10-15')<br/>ORDER BY d.code, v.version DESC
+    Note over Trace,DB: ★ status 必须是 IN ('published','obsolete')<br/>写成 = 'published' 会让「作废件历史追溯」全部消失（X-10）<br/>★ 判定用【日期区间】，不用状态字段（Q10）
+
+    DB-->>Trace: 4 行（SOP-A12-001/002/003/005 各一版）
+
+    Trace->>DB: 同一 SQL，$model='GEN'（通用类单独一区）
+    DB-->>Trace: 2 行（SOP-GEN-001/002）
+    Note over Trace,DB: Q3：GEN 返回，单列「通用类」，不混入机型清单
+
+    Trace->>Trace: 计算 isFuture = ('2026-10-15' > (now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date)
+    Trace->>Trace: 检查区间重叠：同一 code 命中 >1 版 → reason.code='RANGE_OVERLAP'<br/>并指出冲突版本号（不静默取一，§6.7-#10）
+
+    alt items 为空
+        Trace->>DB: SELECT min(effect_date) FROM sys_doc_version WHERE doc_id IN (...)
+        DB-->>Trace: '2026-11-01'
+        Trace->>Trace: reason = { code:'RANGE_NOT_COVERED',<br/>message:'该机型 SOP 最早生效日为 2026-11-01' }
+        Note over Trace: ★ 空结果必须说明原因，且不得报错（X-07）
+    end
+
+    Trace-->>Route: { model, date, isFuture, items:[...], general:[...], reason, nearest }
+    Route-->>UI: { code:0, data:{...} }
+    UI-->>AUD: 机型清单 + 通用类区块 + 每条给「生效日 ≤ 查询日 ≤ 失效日」判定依据
+
+    AUD->>UI: 点「导出追溯报告」
+    UI->>Rep: GET /api/doc-reports/trace/export?date=...&model=A12
+    Rep->>DB: 重新执行同一查询 + 生成 xlsx
+    Rep->>DB: INSERT INTO doc_export_log(export_type='trace', sign_mode='electronic',<br/>data_as_of=..., file_hash=sha256(bytes), row_count, params)
+    Rep-->>UI: { fileName, fileHash, buffer }
+    UI-->>AUD: 下载 xlsx（页脚含 导出人/导出时间/数据截止日期/SHA256）
+
+
+%% ===== 4) 作废（D3：审批记录是唯一凭证，零登记表）=====
+sequenceDiagram
+    autonumber
+    participant QA as 体系工程师
+    participant Route as routes/doc.js
+    participant Obs as services/doc-obsolete.js
+    participant Flow as flow-engine.js
+    participant VDate as services/doc-version-date.js
+    participant Imm as lib/doc-immutable.js
+    participant DB as PostgreSQL
+
+    QA->>Route: POST /api/docs/:id/submit-obsolete<br/>{ reason:'机型停产', paperRecalled: 3 }
+    Route->>Obs: submitObsolete({ docId, userId, reason, replacementCode })
+    Obs->>Obs: withDocLock(docId)  ← 与「提交发行」共用同一把锁
+    Note over Obs: 各用一把锁等于没锁：发行与废除并发时仍会互相踩
+
+    Obs->>DB: SELECT ... FROM doc_system WHERE id=$1 FOR UPDATE
+    Obs->>DB: SELECT id FROM flow_instance i JOIN flow_definition fd<br/>WHERE fd.code='doc_obsolete' AND (i.form_data->>'doc_id')=$1<br/>AND i.status='running'
+    DB-->>Obs: 已有在途废除申请 → 409
+    Obs->>Flow: createInstance(doc_obsolete, form_data)
+    Obs->>Flow: submitInstance(instanceId, userId)
+    Flow-->>Obs: { instanceNo:'DOB-2611-007', currentIndex:1 }
+    Obs-->>Route: { instanceId, instanceNo }
+    Route-->>QA: 已提交废除申请
+
+    Note over Flow,DB: 审批链走完（部门负责人 → 管代），终态钩子
+    Flow->>Obs: onObsoleteApproved(instanceId)
+    Obs->>DB: SELECT * FROM flow_instance WHERE id=$1
+    Note over Obs,DB: ★ 本函数内不接收 isAdmin 参数<br/>凭证类动作在类型上就无法让 admin 豁免（Q5）
+
+    Obs->>DB: BEGIN
+    Obs->>VDate: onObsoleteApproved(client, docId, obsoleteDate='2026-11-24')
+
+    VDate->>DB: SELECT * FROM sys_doc_version<br/>WHERE doc_id=$1 AND status='published'
+    DB-->>VDate: { id, version:'1.0', effect_date:'2026-11-01', expire_date:null }
+
+    alt 作废日 >= 生效日（正常：曾经生效过）
+        VDate->>DB: UPDATE sys_doc_version<br/>SET status='obsolete', expire_date='2026-11-24'<br/>WHERE id=$verId
+        Note over VDate,DB: 触发器允许 expire_date: NULL → 值（一次赋值）<br/>status='obsolete' 单向，不可回退
+        Note over VDate: 结果：区间 [2026-11-01, 2026-11-24]（闭区间）<br/>查 11-24 返回、查 11-25 不返回（§6.7-#8）
+    else 作废日 < 生效日（待生效期间作废，§6.7-#7）
+        VDate->>DB: UPDATE sys_doc_version<br/>SET status='obsolete', never_effective=TRUE,<br/>expire_date=NULL<br/>WHERE id=$verId
+        Note over VDate: ★ 不得留下 expire_date < effect_date 的倒挂区间<br/>never_effective=TRUE 让任何日期的追溯都不返回它，<br/>但保留「曾经计划何时生效」的证据
+    end
+
+    Obs->>DB: UPDATE doc_system SET status='obsolete', code_state='frozen' WHERE id=$1
+    Note over Obs,DB: code_state='frozen' → 编号锁死，永不复用
+
+    Obs->>DB: INSERT INTO doc_obsolete_record<br/>(doc_id,version,reason,obsolete_date,exec_mode,operator_id)<br/>VALUES($1,'1.0',$2,'2026-11-24','flow',$userId)
+    Note over Obs,DB: ★ destroy_status/destroy_date/destroy_by/destroy_method<br/>四列不再维护（D3 取消销毁登记）<br/>★ 该表 INSERT only，触发器禁止 UPDATE/DELETE
+
+    Imm->>Imm: assertAppendOnly('obsolete_record','INSERT')  → 放行
+
+    Obs->>Obs: 纸本回收份数只写进 flow_log detail（参考值，不作闸门，Q9）
+    Obs->>DB: INSERT INTO flow_log(instance_id,action,detail)<br/>VALUES($1,'obsolete_done','纸本回收 3 份（参考值）')
+
+    Obs->>DB: COMMIT
+    Obs-->>Flow: ok
+
+    Note over QA,DB: 验收（AC-09）：<br/>① 状态=作废、编号锁死<br/>② 审批记录可按编号调出（GET /:id/obsolete-trail）<br/>③ 系统中不产生任何「作废与销毁登记表」<br/>④ 次日查追溯不返回该版，作废日前返回（X-10）
+
+
+%% ===== 5) 报表导出（四要素 + 文件指纹 + 留痕同事务）=====
+sequenceDiagram
+    autonumber
+    participant WC as 文控
+    participant UI as views/doc/Report.vue
+    participant Route as routes/doc-report.js
+    participant Rep as services/doc-report.js
+    participant Log as services/doc-export-log.js
+    participant Xlsx as xlsx (SheetJS)
+    participant Crypto as node:crypto
+    participant DB as PostgreSQL
+
+    WC->>UI: 选择「受控文件总览表」，点导出
+    UI->>Route: GET /api/doc-reports/overview/export?status=all&lang=zh
+    Route->>Rep: buildOverview({ status:'all', lang:'zh' })
+
+    Rep->>DB: BEGIN
+    Rep->>DB: SELECT (now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date AS as_of
+    DB-->>Rep: '2026-11-24'
+    Note over Rep,DB: ★ data_as_of（as-of）= 数据所反映的时点<br/>≠ exported_at（导出动作发生的时间）<br/>PRD §9 明确两者必须能区分
+
+    Rep->>DB: SELECT d.code, d.original_code, d.title, d.title_vi,<br/>v.version, effDateSql(d), deptName(d.owner_dept_id),<br/>effDocStateSql(d) AS state, pg.group_name_zh AS access_group<br/>FROM doc_system d<br/>LEFT JOIN sys_doc_version v ON ...<br/>LEFT JOIN doc_permission_grant pg ON pg.id = d.access_group_id<br/>ORDER BY d.level, d.code
+    DB-->>Rep: 270 行（含已作废，状态列标出）
+
+    Rep->>Rep: 组装 13 列：<br/>序号/编号/原编号/名称中/名称越/版本/生效日/<br/>归属部门/状态/查阅权限组/导出人/导出时间/数据截止日期
+
+    Rep->>Xlsx: utils.aoa_to_sheet(rows) / book_append_sheet
+    Rep->>Xlsx: 写页眉 3 行（合并单元格）<br/>导出人 / 导出时间 / 数据截止日期
+    Rep->>Xlsx: 写页脚签章栏位（print 版式）<br/>编制____ 审核____ 批准____ 日期____
+    Note over Xlsx: D4：总览表/记录清单 = 打印后人工签章<br/>版式必须留签章栏位<br/>报表四 = 电子签章（页脚四要素 + 指纹）
+    Xlsx-->>Rep: buffer (ArrayBuffer)
+
+    Rep->>Crypto: createHash('sha256').update(Buffer.from(buffer)).digest('hex')
+    Crypto-->>Rep: '9f3c...（64 位 hex）'
+    Note over Rep,Crypto: ★ 为什么必须服务端生成 xlsx：<br/>只有持有最终字节流才能算【文件】指纹<br/>前端生成只能算「数据 hash」，外审问<br/>「这个 hash 对应哪个文件」答不上来
+
+    Rep->>Log: write(client, { export_type:'overview',<br/>exported_by, exported_at:now(), data_as_of:'2026-11-24',<br/>sign_mode:'print', signer_id:null,<br/>file_name:'受控文件总览表_20261124.xlsx',<br/>file_hash:'9f3c...', row_count:270,<br/>params:{status:'all',lang:'zh'} })
+    Log->>DB: INSERT INTO doc_export_log (...) RETURNING id
+    DB-->>Log: { id: 1041 }
+    Note over Log,DB: ★ 先算后写、同事务：<br/>导出成功但日志丢失 = 有导出件、无留痕<br/>（这正是报表要解决的问题本身）
+
+    Rep->>DB: COMMIT
+    Rep-->>Route: { fileName, fileHash:'9f3c...', logId:1041, buffer, rowCount:270 }
+    Route-->>UI: { code:0, data:{...} }
+    UI-->>WC: 浏览器下载 xlsx；页面显示<br/>「文件指纹 9f3c…（留痕 #1041）」
+
+    Note over WC,DB: 验收（AC-11 / X-18）：<br/>① 页眉含导出人/导出时间/数据截止日期<br/>② 数据行数 = 台账行数（差 0 行）<br/>③ 每次导出必写一条 doc_export_log<br/>④ sign_mode 区分 print / electronic<br/>⑤ print 版 signer_id 为 NULL（导出人 ≠ 编制/审核/批准人）<br/>⑥ 任何接口尝试改 doc_export_log → ERROR 42501

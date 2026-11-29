@@ -4,6 +4,10 @@
 # 临时文件
 .tmp/
 tmp/
+.qa-tmp/
+_qa_tmp/
+_gap/
+backups/
 
 # 依赖
 node_modules/
